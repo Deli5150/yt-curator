@@ -40,6 +40,10 @@ Data: `~/Library/Application Support/YT Curator/` (app-data.json, state/). Cache
 - Sync = remove (ACTION_REMOVE_VIDEO by setVideoId) → add (ACTION_ADD_VIDEO) → re-fetch to map
   videoIds to setVideoIds → **one ACTION_MOVE_VIDEO_AFTER per request** (batched moves only partially
   apply because YouTube evaluates them against the initial snapshot) → up to 3 verify passes.
-- "The playlist does not exist." alerts are usually throttling, so they count as transient and retry.
+- "The playlist does not exist." with `logged_in=0` means the youtube.com session cookies lapsed
+  (Google gives them 7 days; the .google.com ones last ~13 months, and URLSession drops Set-Cookie
+  so nothing renews them). `YouTubeSession.refreshSession` renews them from the Google session via
+  a hidden passive sign-in: at launch, hourly when < 2 days remain, and once on a `.sessionExpired`
+  response. With `logged_in=1` the alert is throttling: transient, retried.
 - Fixtures in `Tests/YTCuratorTests/Fixtures` are real unauthenticated responses (mkbhd); refresh them
   when parsers break.

@@ -29,8 +29,10 @@ final class AppModel {
     var sheet: ActiveSheet?
     var showInspector = true
     var errorMessage: String?
+    var reconnecting = false
 
     @ObservationIgnored private var avatarRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var sessionKeepAlive: Task<Void, Never>?
 
     init() {
         playlist = PlaylistModel(store: store)
@@ -49,6 +51,7 @@ final class AppModel {
 
     private func didSignIn() {
         Task { await playlist.load() }
+        startSessionKeepAlive()
         // Cosmetic avatar refresh: one heavy channel-page request per saved channel, so at most
         // once a day, and deferred so it doesn't compete with the feed's boot burst.
         let key = "lastAvatarRefresh"
@@ -73,7 +76,41 @@ final class AppModel {
         didSignIn()
     }
 
+    /// Renew the YouTube session without signing out: first silently from the Google session,
+    /// then via the sign-in window (usually just an account confirmation) if that fails.
+    func reconnect() async {
+        guard !reconnecting else { return }
+        reconnecting = true
+        defer { reconnecting = false }
+        var ok = await YouTubeSession.shared.refreshSession(force: true)
+        if !ok { ok = await YouTubeSession.shared.openLogin() }
+        guard ok else { return }
+        await YouTubeClient.shared.reset()
+        let wasSignedIn = loginState == .signedIn
+        loginState = .signedIn
+        if wasSignedIn {
+            await playlist.load()
+        } else {
+            didSignIn()
+        }
+    }
+
+    /// YouTube's session cookies last 7 days and the app never browses youtube.com to renew
+    /// them, so check hourly (cheap: reads the cookie store) and renew when < 2 days remain.
+    private func startSessionKeepAlive() {
+        sessionKeepAlive?.cancel()
+        sessionKeepAlive = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3600))
+                guard !Task.isCancelled else { return }
+                // InnerTube re-scrapes its config on its own once the cookie header changes.
+                await YouTubeSession.shared.refreshSession()
+            }
+        }
+    }
+
     func signOut() async {
+        sessionKeepAlive?.cancel()
         avatarRefreshTask?.cancel()
         await YouTubeSession.shared.logout()
         await YouTubeClient.shared.reset()

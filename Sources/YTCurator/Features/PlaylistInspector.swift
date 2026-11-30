@@ -96,7 +96,12 @@ struct PlaylistInspector: View {
                     } description: {
                         Text(error)
                     } actions: {
-                        Button("Retry") { Task { await playlist.load() } }
+                        HStack {
+                            Button("Retry") { Task { await playlist.load() } }
+                            Button(app.reconnecting ? "Reconnecting…" : "Reconnect") { Task { await app.reconnect() } }
+                                .disabled(app.reconnecting)
+                                .help("Renew your YouTube session without signing out")
+                        }
                     }
                 } else {
                     ProgressView()
@@ -133,6 +138,9 @@ struct PlaylistInspector: View {
         VStack(spacing: 8) {
             if let error = playlist.error, playlist.edits != nil {
                 Text(error).font(.caption).foregroundStyle(.red).multilineTextAlignment(.center).lineLimit(3)
+                Button(app.reconnecting ? "Reconnecting…" : "Reconnect") { Task { await app.reconnect() } }
+                    .controlSize(.small)
+                    .disabled(app.reconnecting)
             }
             Text(playlist.pendingChanges > 0 ? "\(playlist.pendingChanges) to sync" : "Up to date")
                 .font(.caption)

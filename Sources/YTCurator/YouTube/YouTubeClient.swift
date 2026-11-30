@@ -117,6 +117,7 @@ actor YouTubeClient {
 
     private static func describePlaylistError(_ error: Error) -> String {
         let message = error.localizedDescription
+        if (error as? YouTubeError)?.kind == .sessionExpired { return message }
         if (error as? YouTubeError)?.kind == .rateLimited {
             return "YouTube is temporarily rate-limiting requests. Wait a moment and try again."
         }

@@ -16,8 +16,17 @@ final class YouTubeSession: NSObject {
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15"
 
     private static let authCookieNames: Set<String> = [
-        "SAPISID", "__Secure-1PSID", "__Secure-3PSID", "SID", "SSID", "HSID", "APISID", "LOGIN_INFO",
+        "SAPISID", "__Secure-1PSID", "__Secure-3PSID", "SID", "SSID", "HSID", "APISID",
     ]
+    /// The youtube.com cookies InnerTube actually authenticates with. Google gives these a 7-day
+    /// lifetime (the .google.com ones last ~13 months) and a browser renews them as it browses
+    /// youtube.com. We only talk to YouTube through URLSession, which drops Set-Cookie, so the app
+    /// has to renew them itself (`refreshSession`) or requests go out signed out a week after
+    /// sign-in. LOGIN_INFO is deliberately absent: it outlives the session by a year.
+    private static let sessionCookieNames: Set<String> = ["SID", "__Secure-1PSID", "__Secure-3PSID"]
+    private static let apisidCookieNames: Set<String> = ["SAPISID", "__Secure-3PAPISID"]
+    /// Renew once the youtube.com session has less than this left.
+    private static let refreshMargin: TimeInterval = 2 * 24 * 3600
 
     private static let loginURL = URL(string:
         "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2F&hl=en")!
@@ -36,45 +45,99 @@ final class YouTubeSession: NSObject {
         return all.filter { $0.domain.hasSuffix("youtube.com") || $0.domain.hasSuffix("google.com") }
     }
 
-    /// Signed in for InnerTube purposes: auth cookies on youtube.com itself. Google's cookies
-    /// alone aren't enough — they only reach youtube.com after the SetSID redirect.
-    private func hasAuthCookies() async -> Bool {
-        await youtubeCookies().contains {
-            $0.domain.hasSuffix("youtube.com") && Self.authCookieNames.contains($0.name) && !$0.value.isEmpty
+    private func youtubeSessionCookies() async -> [HTTPCookie] {
+        let now = Date()
+        return await youtubeCookies().filter {
+            $0.domain.hasSuffix("youtube.com") && !$0.value.isEmpty && ($0.expiresDate.map { $0 > now } ?? true)
         }
     }
 
+    /// Signed in for InnerTube purposes: a live session on youtube.com itself. Google's cookies
+    /// alone aren't enough — they only reach youtube.com after the SetSID redirect.
+    private func hasAuthCookies() async -> Bool {
+        let names = Set(await youtubeSessionCookies().map(\.name))
+        return !names.isDisjoint(with: Self.sessionCookieNames) && !names.isDisjoint(with: Self.apisidCookieNames)
+    }
+
+    /// When the youtube.com session cookies expire (the earliest of them), or nil if there are none.
+    private func youtubeSessionExpiry() async -> Date? {
+        await youtubeSessionCookies()
+            .filter { Self.sessionCookieNames.contains($0.name) || Self.apisidCookieNames.contains($0.name) }
+            .compactMap(\.expiresDate)
+            .min()
+    }
+
     private func hasGoogleAuthCookies() async -> Bool {
-        await youtubeCookies().contains {
+        let now = Date()
+        return await youtubeCookies().contains {
             $0.domain.hasSuffix("google.com") && Self.authCookieNames.contains($0.name) && !$0.value.isEmpty
+                && ($0.expiresDate.map { $0 > now } ?? true)
         }
     }
 
     private var repairWebView: WKWebView?
+    private var refreshTask: Task<Bool, Never>?
+    private var lastForcedRefresh = Date.distantPast
 
-    /// With a Google session but no youtube.com cookies (sign-in window closed before the
-    /// redirect back to YouTube), replay the passive sign-in in a hidden web view. A signed-in
-    /// Google account passes straight through SetSID to youtube.com without any UI.
-    private func repairYouTubeCookies() async -> Bool {
-        guard await hasGoogleAuthCookies() else { return false }
-        Diagnostics.write("session: google cookies without youtube.com — replaying passive sign-in")
+    /// Renew the youtube.com session from the long-lived Google session by replaying the passive
+    /// sign-in in a hidden web view: a signed-in Google account passes straight through SetSID to
+    /// youtube.com without any UI. Without `force`, only runs when the session is missing or
+    /// within `refreshMargin` of expiring. Concurrent callers share one attempt.
+    @discardableResult
+    func refreshSession(force: Bool = false) async -> Bool {
+        if let refreshTask { return await refreshTask.value }
+        let task = Task { () -> Bool in
+            let expiry = await self.youtubeSessionExpiry()
+            if !force, let expiry, expiry.timeIntervalSinceNow > Self.refreshMargin, await self.hasAuthCookies() {
+                return true
+            }
+            return await self.replayPassiveSignIn(previousExpiry: expiry)
+        }
+        refreshTask = task
+        let ok = await task.value
+        refreshTask = nil
+        return ok
+    }
+
+    /// Forced renewal triggered by a signed-out response, rate-limited so a genuinely signed-out
+    /// account can't make every request spin up a web view.
+    func refreshAfterSignedOutResponse() async -> Bool {
+        if refreshTask == nil {
+            guard Date().timeIntervalSince(lastForcedRefresh) > 60 else { return false }
+            lastForcedRefresh = Date()
+        }
+        return await refreshSession(force: true)
+    }
+
+    private func replayPassiveSignIn(previousExpiry: Date?) async -> Bool {
+        guard await hasGoogleAuthCookies() else {
+            Diagnostics.write("session: no Google session to renew youtube.com cookies from")
+            return false
+        }
+        let left = previousExpiry.map { String(format: "%.1fh left", $0.timeIntervalSinceNow / 3600) } ?? "missing"
+        Diagnostics.write("session: renewing youtube.com cookies (\(left)) via passive sign-in")
         let config = WKWebViewConfiguration()
         config.websiteDataStore = dataStore
         let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
         webView.customUserAgent = Self.safariUserAgent
         repairWebView = webView
-        defer { repairWebView = nil }
+        defer {
+            webView.stopLoading()
+            repairWebView = nil
+        }
         webView.load(URLRequest(url: Self.loginURL))
         for _ in 0..<40 {
             try? await Task.sleep(for: .milliseconds(500))
-            if await hasAuthCookies() {
+            guard await hasAuthCookies(), let expiry = await youtubeSessionExpiry() else { continue }
+            // Renewed = present now if it was missing, or a later expiry than before.
+            if previousExpiry == nil || expiry > previousExpiry!.addingTimeInterval(60) {
                 // Let the rest of the youtube.com cookie jar settle.
                 try? await Task.sleep(for: .milliseconds(800))
-                Diagnostics.write("session: youtube.com cookies restored")
+                Diagnostics.write("session: youtube.com cookies renewed, valid until \(expiry.formatted(.iso8601))")
                 return true
             }
         }
-        Diagnostics.write("session: passive sign-in did not produce youtube.com cookies")
+        Diagnostics.write("session: passive sign-in did not renew youtube.com cookies")
         return false
     }
 
@@ -92,9 +155,11 @@ final class YouTubeSession: NSObject {
         return order.map { "\($0)=\(byName[$0]!)" }.joined(separator: "; ")
     }
 
+    /// Signed in, renewing the youtube.com session first when it's missing or about to expire.
     func isLoggedIn() async -> Bool {
-        if await hasAuthCookies() { return true }
-        return await repairYouTubeCookies()
+        if await refreshSession() { return true }
+        // Renewal failed but an unexpired session may still be usable.
+        return await hasAuthCookies()
     }
 
     /// Cookie names grouped by domain (never values), for the diagnostics log.

@@ -24,7 +24,9 @@ enum Diagnostics {
 }
 
 struct YouTubeError: LocalizedError, Sendable {
-    enum Kind: Sendable { case notSignedIn, rateLimited, http, youtube, network, missingTab, other }
+    /// `sessionExpired`: YouTube answered as signed out (logged_in=0) although we sent cookies —
+    /// the youtube.com session cookies lapsed. A private playlist then reads "does not exist".
+    enum Kind: Sendable { case notSignedIn, sessionExpired, rateLimited, http, youtube, network, missingTab, other }
     var kind: Kind
     var message: String
     var errorDescription: String? { message }
@@ -185,6 +187,7 @@ actor InnerTube {
     func call(_ endpoint: String, _ body: [String: Any], label: String? = nil, priority: Bool = false) async throws -> J {
         let maxAttempts = 3
         var lastError: Error = YouTubeError.other("Request failed")
+        var renewed = false
         for attempt in 1...maxAttempts {
             await gate.acquire(priority: priority)
             do {
@@ -194,6 +197,15 @@ actor InnerTube {
             } catch let error as YouTubeError {
                 await gate.release()
                 lastError = error
+                if error.kind == .sessionExpired {
+                    // Renew the youtube.com cookies once and retry with them.
+                    if !renewed {
+                        renewed = true
+                        if await YouTubeSession.shared.refreshAfterSignedOutResponse() { continue }
+                    }
+                    throw YouTubeError(kind: .sessionExpired, message:
+                        "Your YouTube session expired. Use Reconnect to restore it.")
+                }
                 if error.kind == .rateLimited { await gate.noteRateLimited() }
                 if attempt >= maxAttempts || !error.isTransient { throw error }
                 log.warning("\(label ?? endpoint, privacy: .public) transient failure (attempt \(attempt)): \(error.message, privacy: .public)")
@@ -254,8 +266,9 @@ actor InnerTube {
             throw YouTubeError(kind: .http, message: "\(endpoint) failed with status \(status): \(detail)")
         }
         if let alert = Parsers.alertError(json) {
-            Diagnostics.write("\(endpoint) \(body["browseId"] ?? "") alert: \(alert) logged_in=\(Self.loggedInFlag(json) ?? "?")")
-            throw YouTubeError(kind: .youtube, message: alert)
+            let loggedIn = Self.loggedInFlag(json)
+            Diagnostics.write("\(endpoint) \(body["browseId"] ?? "") alert: \(alert) logged_in=\(loggedIn ?? "?")")
+            throw YouTubeError(kind: loggedIn == "0" ? .sessionExpired : .youtube, message: alert)
         }
         return json
     }

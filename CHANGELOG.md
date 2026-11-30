@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.2
+
+- Fixes the playlist failing to load about a week after signing in ("Couldn't load this playlist").
+  YouTube's session cookies expire after 7 days; YT Curator now renews them quietly in the background
+  from your Google sign-in, and retries automatically if YouTube ever answers as signed out.
+- New Reconnect button (playlist error, Playlist menu, Settings → Account) restores your YouTube
+  session without signing out and back in.
+
 ## 1.0.1
 
 - Your home feed loads at full speed when YT Curator is in the background or its window is hidden.

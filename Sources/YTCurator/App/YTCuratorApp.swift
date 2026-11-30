@@ -29,6 +29,9 @@ struct YTCuratorApp: App {
                     .keyboardShortcut("p", modifiers: [.command, .shift])
                 Button("Refresh Playlist") { Task { await app.playlist.load() } }
                     .keyboardShortcut("r")
+                Button("Reconnect YouTube Account") { Task { await app.reconnect() } }
+                    .disabled(app.reconnecting)
+                Divider()
                 Button("Sync") { Task { await app.playlist.sync() } }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                     .disabled(app.playlist.pendingChanges == 0 || app.playlist.syncing)
@@ -204,6 +207,8 @@ struct SettingsView: View {
                     Text(app.loginState == .signedIn ? "Signed in" : "Signed out")
                 }
                 if app.loginState == .signedIn {
+                    Button(app.reconnecting ? "Reconnecting…" : "Reconnect") { Task { await app.reconnect() } }
+                        .disabled(app.reconnecting)
                     Button("Sign Out", role: .destructive) { Task { await app.signOut() } }
                 } else {
                     Button("Sign In…") { Task { await app.signIn() } }
