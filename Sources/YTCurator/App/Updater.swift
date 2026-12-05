@@ -104,6 +104,8 @@ final class Updater {
                 state = .available(release)
                 // Test hook for end-to-end update runs without UI input (see CLAUDE.md).
                 if ProcessInfo.processInfo.environment["YTCURATOR_AUTO_INSTALL_UPDATE"] == "1" {
+                    // Show the sheet like a real install: it's what used to block the relaunch.
+                    presentedRelease = release
                     await downloadAndInstall(release)
                     return
                 }
@@ -265,7 +267,17 @@ final class Updater {
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", script]
         try? process.run()
-        NSApp.terminate(nil)
+        // The update sheet can't be dismissed while it's busy, and SwiftUI cancels termination
+        // when a window refuses to close, so a bare terminate left the app on "Installing…"
+        // forever. Dismiss it first, then quit.
+        presentedRelease = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApp.terminate(nil) }
+        // The new version is already in place; if anything else cancels the quit, exit anyway
+        // (staged edits are written as they're made).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            Diagnostics.write("update: termination was cancelled, exiting to relaunch")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { exit(0) }
+        }
     }
 
     private static func run(_ tool: String, _ args: [String]) async throws {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.3
+
+- Fixes a crash when saving a loadout.
+- Fixes updates getting stuck on "Installing…": the app now closes the update window, quits and
+  relaunches on the new version by itself. (Updating *to* 1.0.3 from 1.0.2 can still hang one last
+  time — press ⌘Q and it reopens on 1.0.3.)
+
 ## 1.0.2
 
 - Fixes the playlist failing to load about a week after signing in ("Couldn't load this playlist").

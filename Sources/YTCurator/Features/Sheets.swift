@@ -161,8 +161,12 @@ struct LoadoutManagerSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let draft = Binding($editing) {
-                LoadoutEditor(draft: draft) { editing = nil }
+            // The editor owns a copy of the draft. Handing it `Binding($editing)` crashed on Save:
+            // saving changes the store, which re-renders the editor, and by then `editing` is nil
+            // and the force-unwrapping binding traps.
+            if let editing {
+                LoadoutEditor(draft: editing) { self.editing = nil }
+                    .id(editing.id ?? "new")
             } else {
                 manager
             }
@@ -248,8 +252,13 @@ struct LoadoutManagerSheet: View {
 
 struct LoadoutEditor: View {
     @Environment(AppModel.self) private var app
-    @Binding var draft: LoadoutManagerSheet.LoadoutDraft
+    @State private var draft: LoadoutManagerSheet.LoadoutDraft
     let close: () -> Void
+
+    init(draft: LoadoutManagerSheet.LoadoutDraft, close: @escaping () -> Void) {
+        _draft = State(initialValue: draft)
+        self.close = close
+    }
     @State private var search = ""
     @State private var error: String?
 
