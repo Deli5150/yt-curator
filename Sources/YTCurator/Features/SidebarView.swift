@@ -30,6 +30,7 @@ struct SidebarView: View {
                 }
                 .help("Add a channel by handle")
                 Spacer()
+                SyncStatusButton()
                 Button { app.sheet = .loadouts } label: {
                     Image(systemName: "slider.horizontal.3")
                 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- New Google Sync: your channels, loadouts, selected playlist and completed videos follow you across
+  Macs. Sign-in now asks once for access to a hidden app folder in your Google Drive; existing users
+  can turn it on from the cloud button in the sidebar or Settings → Google Sync.
+
 ## 1.0.3
 
 - Fixes a crash when saving a loadout.

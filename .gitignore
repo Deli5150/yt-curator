@@ -3,3 +3,5 @@ build/
 .swiftpm/
 *.xcodeproj/xcuserdata/
 .DS_Store
+Config/google-oauth.json
+client_secret*.json

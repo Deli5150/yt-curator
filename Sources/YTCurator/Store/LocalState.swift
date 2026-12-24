@@ -31,6 +31,16 @@ struct LocalState {
     func remove(_ key: String) {
         try? FileManager.default.removeItem(at: url(key))
     }
+
+    /// Suffixes of the stored keys starting with `prefix` (e.g. the playlist ids of
+    /// `completed-<id>`). Playlist ids are already filename-safe, so they round-trip.
+    func keys(prefix: String) -> [String] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        return names.compactMap { name in
+            guard name.hasPrefix(prefix), name.hasSuffix(".json") else { return nil }
+            return String(name.dropFirst(prefix.count).dropLast(".json".count))
+        }
+    }
 }
 
 // MARK: - Staged edits (port of renderer/lib/staged-edits.ts)
@@ -154,15 +164,25 @@ enum Staging {
 // MARK: - Completed videos (port of renderer/lib/completed-videos.ts)
 
 enum Completed {
-    static func key(_ playlistId: String) -> String { "completed-\(playlistId)" }
-    static func knownKey(_ playlistId: String) -> String { "known-\(playlistId)" }
+    static let keyPrefix = "completed-"
+    static let knownKeyPrefix = "known-"
+    static func key(_ playlistId: String) -> String { keyPrefix + playlistId }
+    static func knownKey(_ playlistId: String) -> String { knownKeyPrefix + playlistId }
 
     static func load(_ playlistId: String, in state: LocalState) -> Set<String> {
         Set(state.read([String].self, key(playlistId)) ?? [])
     }
 
     static func save(_ ids: Set<String>, _ playlistId: String, in state: LocalState) {
-        state.write(ids.sorted(), key(playlistId))
+        if ids.isEmpty { state.remove(key(playlistId)) } else { state.write(ids.sorted(), key(playlistId)) }
+    }
+
+    static func loadKnown(_ playlistId: String, in state: LocalState) -> [String]? {
+        state.read([String].self, knownKey(playlistId))
+    }
+
+    static func saveKnown(_ ids: [String], _ playlistId: String, in state: LocalState) {
+        state.write(ids.sorted(), knownKey(playlistId))
     }
 
     /// Diff the fresh server member list against the last-seen baseline. Any previously known id
@@ -171,14 +191,14 @@ enum Completed {
     static func reconcileExternalRemovals(_ playlistId: String, current: [String], in state: LocalState) -> Set<String> {
         let currentSet = Set(current)
         var completed = load(playlistId, in: state)
-        if let known = state.read([String].self, knownKey(playlistId)) {
+        if let known = loadKnown(playlistId, in: state) {
             let removed = Set(known).subtracting(currentSet).subtracting(completed)
             if !removed.isEmpty {
                 completed.formUnion(removed)
                 save(completed, playlistId, in: state)
             }
         }
-        state.write(currentSet.sorted(), knownKey(playlistId))
+        saveKnown(Array(currentSet), playlistId, in: state)
         return completed
     }
 }

@@ -16,6 +16,8 @@ struct YTCuratorApp: App {
             SidebarCommands()
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { Task { await app.updater.check(userInitiated: true) } }
+                Button("Sync with Google Now") { app.sync.syncNow() }
+                    .disabled(!app.sync.isConnected || app.sync.phase == .syncing)
             }
             CommandGroup(replacing: .newItem) {
                 Button("Add Channel…") { app.sheet = .addChannel }
@@ -214,6 +216,7 @@ struct SettingsView: View {
                     Button("Sign In…") { Task { await app.signIn() } }
                 }
             }
+            SyncSettingsSection()
             UpdateSettingsSection()
             Section("Data") {
                 LabeledContent("Channels", value: "\(app.store.channels.count)")

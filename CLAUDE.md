@@ -27,6 +27,18 @@ Data API, no OAuth. Sign-in is the real Google page in a WKWebView; its cookies 
 - `Store/` — `AppStore` (app-data.json, same JSON shape as Glaze; imported from Glaze on first launch),
   `LocalState` (staged edits / completed / known-member baselines as JSON files), `FeedCache`, `VideoSort`.
 - `Features/` — `AppModel` (+ `PlaylistModel`, `FeedModel`), views and sheets.
+- `Sync/` — Google Sync, the **one OAuth exception** (Drive's appDataFolder has no cookie route).
+  `GoogleAuth`: Desktop OAuth client from `Config/google-oauth.json` (gitignored, bundled by
+  bundle.sh; dev fallback in Application Support), PKCE, scopes `openid email drive.appdata`.
+  Consent runs in the YouTube sign-in window (`YouTubeSession.presentAuthorization`, same data store);
+  the loopback redirect is intercepted by the web view's navigation delegate, nothing listens on it.
+  Refresh token in `sync/google-token.json` (0600, not Keychain: ad-hoc signing re-prompts every update).
+  `SyncEngine`: one `ytcurator-sync.json` in appDataFolder; pull → `SyncMerge` (three-way against
+  `sync/sync-base.json`, the last agreed snapshot; no base = union) → apply → push only if changed,
+  restarting if Drive's file `version` moved. Base advances only after a successful push. Triggers:
+  launch, local change (3s debounce), every 5 min (NSBackgroundActivityScheduler: a Task.sleep loop
+  stretched to 30-45 min under App Nap), app activation. Syncs channels, loadouts, active
+  loadout, selected playlist, completed + known baselines; NOT staged edits. Signing out turns it off.
 
 Data: `~/Library/Application Support/YT Curator/` (app-data.json, state/). Cache: `~/Library/Caches/com.delvison.ytcurator/`.
 

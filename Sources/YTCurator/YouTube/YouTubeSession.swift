@@ -34,9 +34,16 @@ final class YouTubeSession: NSObject {
     let dataStore = WKWebsiteDataStore(forIdentifier: YouTubeSession.storeID)
 
     private var loginWindow: NSWindow?
+    private var loginWebView: WKWebView?
     private var loginContinuations: [CheckedContinuation<Bool, Never>] = []
     private var pollTimer: Timer?
     private var finishing = false
+    /// Runs in the still-open window once YouTube is signed in (the Google Sync consent).
+    private var afterSignIn: (@MainActor () async -> Void)?
+    /// A pending OAuth consent: navigations starting with `prefix` end it.
+    private var authFlow: (prefix: String, continuation: CheckedContinuation<URL?, Never>)?
+    /// The consent opened its own window (no sign-in in progress) and closes it when done.
+    private var authOwnsWindow = false
 
     // MARK: - Cookies
 
@@ -177,33 +184,18 @@ final class YouTubeSession: NSObject {
     // MARK: - Login window
 
     /// Opens the Google sign-in window. Resolves true once auth cookies appear,
-    /// false if the user closes the window without signing in.
-    func openLogin() async -> Bool {
+    /// false if the user closes the window without signing in. `afterSignIn` runs in the
+    /// still-open window before it closes (Google Sync's consent screen).
+    func openLogin(afterSignIn: (@MainActor () async -> Void)? = nil) async -> Bool {
         if let window = loginWindow {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate()
             return await withCheckedContinuation { loginContinuations.append($0) }
         }
 
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = dataStore
-        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 520, height: 780), configuration: config)
-        webView.customUserAgent = Self.safariUserAgent
-
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 780),
-            styleMask: [.titled, .closable, .resizable, .miniaturizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "Sign in to YouTube"
-        window.contentMinSize = NSSize(width: 420, height: 560)
-        window.contentView = webView
-        window.isReleasedWhenClosed = false
-        window.delegate = self
-        window.center()
-        loginWindow = window
+        let webView = makeLoginWindow(title: "Sign in to YouTube")
         finishing = false
+        self.afterSignIn = afterSignIn
 
         dataStore.httpCookieStore.add(self)
         // Cookie change events can lag — poll as well.
@@ -212,10 +204,34 @@ final class YouTubeSession: NSObject {
         }
 
         webView.load(URLRequest(url: Self.loginURL))
-        window.makeKeyAndOrderFront(nil)
+        loginWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate()
 
         return await withCheckedContinuation { loginContinuations.append($0) }
+    }
+
+    private func makeLoginWindow(title: String) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = dataStore
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 520, height: 780), configuration: config)
+        webView.customUserAgent = Self.safariUserAgent
+        webView.navigationDelegate = self
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 780),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = title
+        window.contentMinSize = NSSize(width: 420, height: 560)
+        window.contentView = webView
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.center()
+        loginWindow = window
+        loginWebView = webView
+        return webView
     }
 
     private func checkCookies() async {
@@ -223,6 +239,10 @@ final class YouTubeSession: NSObject {
         finishing = true
         // Small delay so YouTube can finish setting the full cookie jar.
         try? await Task.sleep(for: .milliseconds(800))
+        if let step = afterSignIn {
+            afterSignIn = nil
+            await step()
+        }
         finish(true)
     }
 
@@ -230,13 +250,73 @@ final class YouTubeSession: NSObject {
         pollTimer?.invalidate()
         pollTimer = nil
         dataStore.httpCookieStore.remove(self)
-        let window = loginWindow
-        loginWindow = nil
-        window?.delegate = nil
-        window?.close()
+        afterSignIn = nil
+        closeLoginWindow()
         let waiting = loginContinuations
         loginContinuations = []
         waiting.forEach { $0.resume(returning: loggedIn) }
+    }
+
+    private func closeLoginWindow() {
+        let window = loginWindow
+        loginWindow = nil
+        loginWebView?.navigationDelegate = nil
+        loginWebView = nil
+        window?.delegate = nil
+        window?.close()
+    }
+
+    // MARK: - OAuth consent
+
+    /// Shows an OAuth consent page with this session's Google cookies (so the account is
+    /// already signed in), reusing the sign-in window when it's open. Resolves with the redirect
+    /// URL once a navigation starts with `redirectPrefix` (never actually loaded), or nil if the
+    /// window is closed first.
+    func presentAuthorization(url: URL, redirectPrefix: String, title: String) async -> URL? {
+        if let pending = authFlow {
+            authFlow = nil
+            pending.continuation.resume(returning: nil)
+        }
+        let webView: WKWebView
+        if let existing = loginWebView, loginWindow != nil {
+            webView = existing
+            authOwnsWindow = false
+        } else {
+            webView = makeLoginWindow(title: title)
+            authOwnsWindow = true
+        }
+        loginWindow?.title = title
+        webView.load(URLRequest(url: url))
+        loginWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+
+        let result = await withCheckedContinuation { authFlow = (redirectPrefix, $0) }
+        if authOwnsWindow {
+            authOwnsWindow = false
+            closeLoginWindow()
+        }
+        return result
+    }
+
+    /// Ends the pending consent if `url` is its redirect. Returns whether it was.
+    private func completeAuthFlow(_ url: URL) -> Bool {
+        guard let flow = authFlow, url.absoluteString.hasPrefix(flow.prefix) else { return false }
+        authFlow = nil
+        flow.continuation.resume(returning: url)
+        return true
+    }
+}
+
+extension YouTubeSession: WKNavigationDelegate {
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        if let url = navigationAction.request.url, completeAuthFlow(url) { return .cancel }
+        return .allow
+    }
+
+    /// Backstop for a redirect that slipped past the policy check: loading the loopback URL
+    /// fails (nothing listens there), and the error carries the URL.
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if let url = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL { _ = completeAuthFlow(url) }
     }
 }
 
@@ -250,6 +330,16 @@ extension YouTubeSession: NSWindowDelegate {
     nonisolated func windowWillClose(_ notification: Notification) {
         Task { @MainActor in
             guard self.loginWindow != nil else { return }
+            // Closing during a consent step cancels the consent.
+            if let flow = self.authFlow {
+                self.authFlow = nil
+                flow.continuation.resume(returning: nil)
+            }
+            if self.authOwnsWindow {
+                self.authOwnsWindow = false
+                self.closeLoginWindow()
+                return
+            }
             // Dismissed without completing login — check cookies one last time.
             let ok = await self.isLoggedIn()
             self.finish(ok)

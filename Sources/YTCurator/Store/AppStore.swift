@@ -35,6 +35,8 @@ final class AppStore {
     /// Stored because the sidebar, rail and feed all read it on every render.
     private(set) var activeChannels: [SavedChannel] = []
     @ObservationIgnored private let fileURL: URL
+    /// Called after every save, so Google Sync can push the change.
+    @ObservationIgnored var onChange: (() -> Void)?
 
     init(directory: URL = AppPaths.supportDir, glazeImport: URL? = AppPaths.glazeAppData) {
         fileURL = directory.appending(path: "app-data.json")
@@ -73,6 +75,23 @@ final class AppStore {
         } catch {
             log.error("Failed to save app-data.json: \(error.localizedDescription, privacy: .public)")
         }
+        onChange?()
+    }
+
+    /// Replace the synced parts of app data with a Google Sync merge result, in one save.
+    func applySynced(_ snapshot: SyncSnapshot) {
+        var next = data
+        next.channels = snapshot.channels
+        next.loadouts = snapshot.loadouts.map {
+            Loadout(id: $0.id, name: $0.name, channelIds: Self.normalizeChannelIds($0.channelIds))
+        }
+        next.activeLoadoutId = snapshot.activeLoadoutId
+        if let playlistId = snapshot.selectedPlaylistId { next.selectedPlaylistId = playlistId }
+        if let selected = next.selectedChannelId, !next.channels.contains(where: { $0.channelId == selected }) {
+            next.selectedChannelId = nil
+        }
+        data = next
+        persist()
     }
 
     private static func normalizeChannelIds(_ ids: [String]) -> [String] {

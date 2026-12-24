@@ -10,6 +10,7 @@ V="${1:?usage: scripts/release.sh <version>}"
 DMG="build/YT-Curator-$V.dmg"
 
 [ -z "$(git status --porcelain)" ] || { echo "Working tree not clean"; exit 1; }
+[ -f Config/google-oauth.json ] || { echo "Config/google-oauth.json missing (Google Sync's OAuth client)"; exit 1; }
 NOTES="$(awk -v v="## $V" '$0 == v {on=1; next} /^## / {on=0} on' CHANGELOG.md)"
 [ -n "$NOTES" ] || { echo "No '## $V' section in CHANGELOG.md"; exit 1; }
 

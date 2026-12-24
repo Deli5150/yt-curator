@@ -14,6 +14,12 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/YTCurator"
 cp Resources/AppIcon.icns Resources/curator-logo.png Resources/curator-logo-mark.png "$APP/Contents/Resources/"
+# Google Sync's Desktop OAuth client (gitignored; see README). Without it the build has no sync.
+if [ -f Config/google-oauth.json ]; then
+  install -m 644 Config/google-oauth.json "$APP/Contents/Resources/google-oauth.json"
+else
+  echo "warning: Config/google-oauth.json missing, building without Google Sync" >&2
+fi
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

@@ -23,6 +23,7 @@ final class AppModel {
     let feed = FeedModel()
     let drag = DragController()
     let updater = Updater()
+    let sync: SyncEngine
 
     var loginState: LoginState = .checking
     var route: Route = .home
@@ -36,6 +37,10 @@ final class AppModel {
 
     init() {
         playlist = PlaylistModel(store: store)
+        sync = SyncEngine(store: store)
+        store.onChange = { [weak self] in self?.sync.localDidChange() }
+        playlist.onLocalChange = { [weak self] in self?.sync.localDidChange() }
+        sync.didApplyRemote = { [weak self] before, after in self?.applyRemote(before: before, after: after) }
         if let selected = store.selectedChannelId, store.channel(selected) != nil {
             // Land on Home like the Glaze build; the last channel stays highlighted for later.
             route = .home
@@ -51,6 +56,7 @@ final class AppModel {
 
     private func didSignIn() {
         Task { await playlist.load() }
+        Task { await sync.start() }
         startSessionKeepAlive()
         // Cosmetic avatar refresh: one heavy channel-page request per saved channel, so at most
         // once a day, and deferred so it doesn't compete with the feed's boot burst.
@@ -69,7 +75,7 @@ final class AppModel {
     }
 
     func signIn() async {
-        let ok = await YouTubeSession.shared.openLogin()
+        let ok = await YouTubeSession.shared.openLogin(afterSignIn: syncConsentStep)
         guard ok else { return }
         await YouTubeClient.shared.reset()
         loginState = .signedIn
@@ -83,7 +89,7 @@ final class AppModel {
         reconnecting = true
         defer { reconnecting = false }
         var ok = await YouTubeSession.shared.refreshSession(force: true)
-        if !ok { ok = await YouTubeSession.shared.openLogin() }
+        if !ok { ok = await YouTubeSession.shared.openLogin(afterSignIn: syncConsentStep) }
         guard ok else { return }
         await YouTubeClient.shared.reset()
         let wasSignedIn = loginState == .signedIn
@@ -109,9 +115,33 @@ final class AppModel {
         }
     }
 
+    /// Google Sync rides on the YouTube sign-in: once YouTube is signed in, the same window
+    /// moves on to the Drive consent screen (nil when sync is unavailable or already on).
+    private var syncConsentStep: (@MainActor () async -> Void)? {
+        guard sync.isAvailable, !sync.isConnected else { return nil }
+        return { [weak self] in _ = await self?.sync.connect() }
+    }
+
+    /// Turn on Google Sync for an existing YouTube sign-in (one consent click).
+    func turnOnSync() async {
+        await sync.connect()
+    }
+
+    /// A sync pulled changes from another Mac: follow its playlist selection and completed marks.
+    private func applyRemote(before: SyncSnapshot, after: SyncSnapshot) {
+        if case .channel(let id) = route, store.channel(id) == nil { route = .home }
+        if let id = after.selectedPlaylistId, id != playlist.playlistId {
+            Task { await playlist.select(id) }
+        } else {
+            playlist.reloadCompleted()
+        }
+    }
+
     func signOut() async {
         sessionKeepAlive?.cancel()
         avatarRefreshTask?.cancel()
+        // Sync rides on the same Google sign-in, so it signs out too.
+        await sync.disconnect()
         await YouTubeSession.shared.logout()
         await YouTubeClient.shared.reset()
         playlist.reset()
@@ -164,6 +194,8 @@ final class AppModel {
 final class PlaylistModel {
     @ObservationIgnored private let store: AppStore
     @ObservationIgnored private let state: LocalState
+    /// Completed marks or member baselines changed on disk (for Google Sync).
+    @ObservationIgnored var onLocalChange: (() -> Void)?
 
     var playlists: [PlaylistSummary] = []
     var playlistsLoading = false
@@ -257,6 +289,14 @@ final class PlaylistModel {
         let members = fresh.videos.filter { $0.setVideoId != nil }.map(\.videoId)
         let completed = Completed.reconcileExternalRemovals(fresh.id, current: members, in: state)
         if completed != completedIds { completedIds = completed }
+        onLocalChange?()
+    }
+
+    /// Re-read completed marks after Google Sync merged in another Mac's.
+    func reloadCompleted() {
+        guard let id = playlistId else { return }
+        let completed = Completed.load(id, in: state)
+        if completed != completedIds { completedIds = completed }
     }
 
     private func setEdits(_ next: StagedEdits) {
@@ -272,6 +312,7 @@ final class PlaylistModel {
         guard let id = playlistId else { return }
         if completed { completedIds.insert(videoId) } else { completedIds.remove(videoId) }
         Completed.save(completedIds, id, in: state)
+        onLocalChange?()
     }
 
     // MARK: - Staged edits
