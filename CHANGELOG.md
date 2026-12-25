@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
 
 - New Google Sync: your channels, loadouts, selected playlist and completed videos follow you across
   Macs. Sign-in now asks once for access to a hidden app folder in your Google Drive; existing users
